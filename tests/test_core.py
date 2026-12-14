@@ -3,10 +3,12 @@
 These run against a throwaway data directory so they never touch a real
 repository. Run with:  python -m pytest -q
 """
+import csv
 import io
 import json
 import os
 import tempfile
+import uuid
 from pathlib import Path
 
 import pytest
@@ -369,3 +371,148 @@ def test_version_endpoint_reports_name_and_version():
     payload = version()
     assert payload["name"] == "keepstack"
     assert payload["version"]
+
+
+def _search_asset(title, created_at, *, tags=(), description=None, status="active",
+                  media_type="image", collection_id=None):
+    asset_uuid = str(uuid.uuid4())
+    conn = get_conn()
+    cur = conn.execute(
+        """INSERT INTO assets
+           (uuid, sha256, filename, mime_type, media_type, title, description, status,
+            storage_key, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (asset_uuid, asset_uuid, f"{asset_uuid},海报.jpg", "image/jpeg", media_type,
+         title, description, status, asset_uuid, created_at, created_at),
+    )
+    asset_id = cur.lastrowid
+    for name in tags:
+        conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", (name.lower(),))
+        tag_id = conn.execute("SELECT id FROM tags WHERE name = ?", (name.lower(),)).fetchone()["id"]
+        conn.execute("INSERT INTO asset_tags (asset_id, tag_id) VALUES (?,?)", (asset_id, tag_id))
+    if collection_id is not None:
+        conn.execute("INSERT INTO collection_assets (collection_id, asset_id) VALUES (?,?)",
+                     (collection_id, asset_id))
+    conn.commit()
+    ingest.reindex_fts(asset_id)
+    return dict(conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone())
+
+
+def _search_collection(name):
+    cur = get_conn().execute(
+        "INSERT INTO collections (uuid, name, created_at) VALUES (?,?,?)",
+        (str(uuid.uuid4()), name, "2026-08-01T00:00:00Z"),
+    )
+    get_conn().commit()
+    return cur.lastrowid
+
+
+def _admin_headers(client):
+    response = client.post("/api/auth/login", json={"username": "admin", "password": "admin"})
+    assert response.status_code == 200
+    return {"Authorization": "Bearer " + response.json()["token"]}
+
+
+def test_combined_filters_and_stable_created_time_pagination():
+    collection_id = _search_collection("Quiz filters")
+    other_collection_id = _search_collection("Quiz other")
+    created_at = "2026-08-01T00:00:00Z"
+    first = _search_asset("Quiz harbor first", created_at,
+                          tags=["approved", "campaign", "internal-use"], collection_id=collection_id)
+    second = _search_asset("Quiz harbor second", created_at,
+                           tags=["approved", "campaign"], collection_id=collection_id)
+    _search_asset("Quiz harbor internal", created_at,
+                  tags=["approved", "campaign", "internal"], collection_id=collection_id)
+    _search_asset("Quiz harbor missing tag", created_at, tags=["approved"], collection_id=collection_id)
+    _search_asset("Quiz harbor other collection", created_at,
+                  tags=["approved", "campaign"], collection_id=other_collection_id)
+    _search_asset("Quiz harbor deleted", created_at, tags=["approved", "campaign"],
+                  status="deleted", collection_id=collection_id)
+    _search_asset("Quiz harbor wrong type", created_at, tags=["approved", "campaign"],
+                  media_type="document", collection_id=collection_id)
+
+    filters = {
+        "q": "harbor", "collection_id": collection_id, "media_type": "image",
+        "include_tags": ["APPROVED", "campaign", "approved"], "exclude_tags": ["internal"],
+    }
+    oldest_first = search.search(**filters, sort="oldest", limit=1, offset=0)
+    oldest_second = search.search(**filters, sort="oldest", limit=1, offset=1)
+    newest_first = search.search(**filters, sort="newest", limit=1, offset=0)
+    newest_second = search.search(**filters, sort="newest", limit=1, offset=1)
+
+    assert oldest_first["total"] == 2
+    assert oldest_first["page"] == 1 and oldest_second["page"] == 2
+    assert [oldest_first["items"][0]["uuid"], oldest_second["items"][0]["uuid"]] == [first["uuid"], second["uuid"]]
+    assert [newest_first["items"][0]["uuid"], newest_second["items"][0]["uuid"]] == [second["uuid"], first["uuid"]]
+    assert search.search(**{**filters, "q": 'harbor " \\'}, sort="oldest")["total"] == 2
+    assert search.search(**{**filters, "exclude_tags": ["internal", "campaign"]})["total"] == 0
+
+
+def test_csv_export_matches_all_pages_and_handles_special_characters():
+    from fastapi.testclient import TestClient
+    from keepstack.app import app
+
+    tag = "quiz-export-" + uuid.uuid4().hex
+    created_at = "2026-08-02T00:00:00Z"
+    first = _search_asset('Harbor, "海报"\n封面', created_at, tags=[tag, "approved"],
+                          description='第一行,\n"第二行"')
+    second = _search_asset("Harbor second", created_at, tags=[tag, "approved"])
+
+    with TestClient(app) as client:
+        headers = _admin_headers(client)
+        params = [("include_tag", tag), ("sort", "oldest")]
+        response = client.get("/api/assets/export", params=params, headers=headers)
+        assert response.status_code == 200
+        assert response.headers["content-disposition"] == 'attachment; filename="assets.csv"'
+        assert response.content.startswith(b"\xef\xbb\xbf")
+        reader = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig")))
+        rows = list(reader)
+        assert [row["uuid"] for row in rows] == [first["uuid"], second["uuid"]]
+        assert rows[0]["title"] == 'Harbor, "海报"\n封面'
+        assert rows[0]["description"] == '第一行,\n"第二行"'
+        assert rows[0]["tags"] == f"approved|{tag}"
+
+        page_one = client.get("/api/assets", params=[*params, ("page", "1"), ("page_size", "1")], headers=headers)
+        page_two = client.get("/api/assets", params=[*params, ("page", "2"), ("page_size", "1")], headers=headers)
+        listed = [page_one.json()["items"][0]["uuid"], page_two.json()["items"][0]["uuid"]]
+        assert listed == [row["uuid"] for row in rows]
+
+        empty = client.get("/api/assets/export", params={"q": "no-such-asset-quiz"}, headers=headers)
+        empty_reader = csv.DictReader(io.StringIO(empty.content.decode("utf-8-sig")))
+        assert list(empty_reader) == []
+        assert empty_reader.fieldnames == ["uuid", "title", "description", "filename", "media_type", "tags", "created_at"]
+        assert client.get("/api/assets/export").status_code == 401
+        assert client.get("/api/assets", params={"page": 0}, headers=headers).status_code == 422
+        assert client.get("/api/assets", params={"page_size": 0}, headers=headers).status_code == 422
+
+
+def test_metadata_and_tag_edits_update_search_and_export():
+    from fastapi.testclient import TestClient
+    from keepstack.app import app
+
+    old_tag = "quiz-edit-old-" + uuid.uuid4().hex
+    new_tag = "quiz-edit-new-" + uuid.uuid4().hex
+    asset = _search_asset("Before quiz edit", "2026-08-03T00:00:00Z", tags=[old_tag])
+
+    with TestClient(app) as client:
+        headers = _admin_headers(client)
+        updated = client.patch(
+            f"/api/assets/{asset['uuid']}", headers=headers,
+            json={"title": "Harbor revised 汉字", "description": "new description"},
+        )
+        assert updated.status_code == 200
+        assert client.post(f"/api/assets/{asset['uuid']}/tags", headers=headers,
+                           json={"name": new_tag}).status_code == 200
+
+        params = {"q": "harbor", "include_tag": new_tag}
+        result = client.get("/api/assets", params=params, headers=headers).json()
+        assert result["total"] == 1
+        assert result["items"][0]["title"] == "Harbor revised 汉字"
+        exported = client.get("/api/assets/export", params=params, headers=headers)
+        rows = list(csv.DictReader(io.StringIO(exported.content.decode("utf-8-sig"))))
+        assert len(rows) == 1 and rows[0]["description"] == "new description"
+
+        assert client.delete(f"/api/assets/{asset['uuid']}/tags/{new_tag}", headers=headers).status_code == 200
+        assert client.get("/api/assets", params=params, headers=headers).json()["total"] == 0
+        exported = client.get("/api/assets/export", params=params, headers=headers)
+        assert list(csv.DictReader(io.StringIO(exported.content.decode("utf-8-sig")))) == []
