@@ -6,6 +6,7 @@ single-page web client is served from the ``web/`` directory at the root.
 """
 from __future__ import annotations
 
+import csv
 import io
 import ipaddress
 import json
@@ -178,16 +179,44 @@ def list_assets(
     q: str = "",
     media_type: Optional[str] = None,
     tag: Optional[str] = None,
-    collection_id: Optional[int] = None,
-    status: str = "active",
+    include_tag: Optional[list[str]] = Query(None),
+    exclude_tag: Optional[list[str]] = Query(None),
+    collection_id: Optional[int] = Query(None, ge=1),
     sort: str = "newest",
     mode: str = "keyword",
-    limit: int = Query(60, le=200),
-    offset: int = 0,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=100),
     user: dict = Depends(require_user),
 ):
     return search.search(q=q, media_type=media_type, tag=tag, collection_id=collection_id,
-                         status=status, sort=sort, mode=mode, limit=limit, offset=offset)
+                         sort=sort, mode=mode, include_tags=include_tag, exclude_tags=exclude_tag,
+                         limit=page_size, offset=(page - 1) * page_size)
+
+
+@app.get("/api/assets/export")
+def export_assets(
+    q: str = "",
+    media_type: Optional[str] = None,
+    tag: Optional[str] = None,
+    include_tag: Optional[list[str]] = Query(None),
+    exclude_tag: Optional[list[str]] = Query(None),
+    collection_id: Optional[int] = Query(None, ge=1),
+    sort: str = "newest",
+    user: dict = Depends(require_user),
+):
+    rows = search.export_assets(q=q, media_type=media_type, tag=tag, collection_id=collection_id,
+                                sort=sort, include_tags=include_tag, exclude_tags=exclude_tag)
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=[
+        "uuid", "title", "description", "filename", "media_type", "tags", "created_at",
+    ])
+    writer.writeheader()
+    writer.writerows(rows)
+    return Response(
+        content=output.getvalue().encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="assets.csv"'},
+    )
 
 
 def _get_asset_or_404(uuid: str) -> dict:
