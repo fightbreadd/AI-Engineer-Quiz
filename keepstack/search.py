@@ -39,10 +39,11 @@ def _query_parts(filters: dict) -> tuple[str, str, list, str]:
     params: list = [filters["status"]]
     join = ""
 
-    if filters["q"].strip():
+    fts_query = _fts_query(filters["q"])
+    if fts_query:
         join += " JOIN asset_fts ON asset_fts.rowid = a.id"
         where.append("asset_fts MATCH ?")
-        params.append(_fts_query(filters["q"]))
+        params.append(fts_query)
     if filters["media_type"]:
         where.append("a.media_type = ?")
         params.append(filters["media_type"])

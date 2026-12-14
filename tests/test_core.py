@@ -445,6 +445,7 @@ def test_combined_filters_and_stable_created_time_pagination():
     assert [oldest_first["items"][0]["uuid"], oldest_second["items"][0]["uuid"]] == [first["uuid"], second["uuid"]]
     assert [newest_first["items"][0]["uuid"], newest_second["items"][0]["uuid"]] == [second["uuid"], first["uuid"]]
     assert search.search(**{**filters, "q": 'harbor " \\'}, sort="oldest")["total"] == 2
+    assert search.search(**{**filters, "q": '"'})["total"] == 2
     assert search.search(**{**filters, "exclude_tags": ["internal", "campaign"]})["total"] == 0
 
 
