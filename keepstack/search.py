@@ -47,7 +47,8 @@ def _query_parts(filters: dict) -> tuple[str, str, list, str]:
         where.append("a.media_type = ?")
         params.append(filters["media_type"])
     if filters["collection_id"] is not None:
-        join += " JOIN collection_assets ca ON ca.asset_id = a.id AND ca.collection_id = ?"
+        join += " JOIN collection_assets ca ON ca.asset_id = a.id"
+        where.append("ca.collection_id = ?")
         params.append(filters["collection_id"])
 
     include_tags = _tag_names([*filters["include_tags"], *([filters["tag"]] if filters["tag"] else [])])
