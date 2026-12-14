@@ -1,5 +1,7 @@
 # Submission
 
+[中文交付说明](SUBMISSION.zh-CN.md)
+
 ## Run
 
 Requires Python 3.10+ (verified with 3.12) and `uv`.
