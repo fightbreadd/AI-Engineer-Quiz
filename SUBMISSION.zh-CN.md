@@ -42,3 +42,13 @@ uv run --no-sync python -m pytest -q
 - 修改筛选或排序后回到第一页；快速切换条件时忽略过期请求。页面提供加载、空结果、请求失败和 CSV 下载失败提示。
 - CSV 接口为 `GET /api/assets/export`，使用与列表相同的筛选和 `sort` 参数，但不分页，并沿用现有 Bearer Token 登录鉴权。
 - CSV 字段为 `uuid,title,description,filename,media_type,tags,created_at`。多个标签按字母顺序排列，使用 `|` 连接。文件采用带 BOM 的 UTF-8 编码、标准 CSV 转义和 CRLF 换行，零结果时仍包含表头。
+
+## 主要取舍、限制及未完成项
+
+- 标签筛选使用 `EXISTS` / `NOT EXISTS` 子查询，避免重复行并正确处理包含/排除冲突。
+- 前端每页 12 条；API 支持 1–100。
+- CSV 中多个标签用 `|` 连接，标签名含 `|` 时会有歧义。
+- Facet 计数为全部 active 素材的全局统计，非当前筛选结果数。
+- 语义搜索入口已隐藏，仅交付关键词搜索。
+- 列表与导出一致性以数据不变为前提，未实现跨请求快照。
+- 未完成项：无。

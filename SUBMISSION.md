@@ -44,3 +44,13 @@ A real headless Edge browser check also passed: login, loading 3 collections, fi
 - The client resets to page 1 on filter/sort changes and ignores stale responses when conditions change quickly. Loading, empty, request-failure, and CSV download-failure states are shown.
 - CSV endpoint: `GET /api/assets/export`, using the same filters and `sort` as the list but without pagination. It requires the existing bearer-token authentication.
 - CSV columns are `uuid,title,description,filename,media_type,tags,created_at`. Tags are alphabetically ordered and joined with `|`. Output is UTF-8 with BOM, uses standard CSV quoting and CRLF rows, and always includes the header.
+
+## Trade-offs, limitations and unfinished items
+
+- Used `EXISTS` / `NOT EXISTS` subqueries for tag filters to avoid duplicate rows and handle include/exclude conflicts correctly.
+- Page size is 12 on the client; the API supports 1–100.
+- CSV joins multiple tags with `|`; tag names containing `|` would be ambiguous.
+- Facet counts are global active-asset counts, not current filtered counts.
+- Semantic search is hidden; only keyword search is delivered.
+- List/export consistency assumes data does not change between requests; no cross-request snapshot is implemented.
+- Unfinished items: none.
